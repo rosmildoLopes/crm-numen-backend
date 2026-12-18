@@ -81,7 +81,10 @@ def operations_status(db:Session=Depends(get_db),user:User=Depends(require('user
     check('email','Correo','disabled' if not settings.email_delivery_enabled else 'ok' if smtp_ready else 'warning',
           'Envíos desactivados. Falta validar un proveedor real.' if not settings.email_delivery_enabled else 'Configuración presente; entrega real pendiente de validación.' if smtp_ready else 'Faltan datos SMTP.')
     check('whatsapp','WhatsApp','pending','Proveedor e integración pendientes. El registro manual de contactos está disponible.')
+    from .campus import configuration_error
+    campus_error=configuration_error()
+    check('campus','Inscripciones al campus','disabled' if settings.demo_mode or not settings.campus_integration_enabled else 'warning' if campus_error else 'ok',campus_error or 'Conexión configurada. Verificar catálogo y vínculos antes de confirmar ventas.')
     check('payments','Pagos','pending','Confirmación manual disponible. No hay verificación bancaria automática.')
     unassigned=db.scalar(select(func.count()).select_from(Lead).where(Lead.assigned_to_id.is_(None),Lead.status.notin_(['compro','no_compro'])))
     overdue=db.scalar(select(func.count()).select_from(CommercialTask).where(CommercialTask.status=='pending',CommercialTask.due_at<=datetime.now(timezone.utc)))
-    return {'version':'8.0.0','demo_mode':settings.demo_mode,'checks':checks,'counts':counts,'unassigned_leads':unassigned,'overdue_tasks':overdue}
+    return {'version':'9.0.0','demo_mode':settings.demo_mode,'checks':checks,'counts':counts,'unassigned_leads':unassigned,'overdue_tasks':overdue}

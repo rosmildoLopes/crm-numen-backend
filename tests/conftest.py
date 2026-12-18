@@ -16,3 +16,9 @@ os.environ['OPENAI_API_KEY']=''
 os.environ['OPENAI_MODEL']=''
 
 os.environ['DEMO_MODE']='false'
+
+os.environ['CAMPUS_INTEGRATION_ENABLED']='false'
+os.environ['CAMPUS_WORKER_ENABLED']='false'
+os.environ['CAMPUS_API_URL']=''
+os.environ['CAMPUS_API_KEY']=''
+os.environ['CAMPUS_SOURCE_ID']=''

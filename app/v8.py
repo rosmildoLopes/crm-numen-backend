@@ -30,6 +30,15 @@ def check_cohort(db,course_id,cohort_id,allow_inactive=None):
 
 
 def store_sale_details(db,sale,body):
+    from .models import CampusEnrollmentJob
+    job=db.get(CampusEnrollmentJob,sale.id)
+    if job:
+        lead=db.get(Lead,sale.lead_id)
+        email=str(body.enrollment_email or lead.email).strip().lower()
+        if job.attempts>0 or job.status=='processing':
+            if email!=job.email or body.cohort_id!=job.cohort_id:raise HTTPException(409,'La inscripción ya fue enviada al campus. No cambiar email o comisión; revisar primero en el campus.')
+        else:
+            job.email=email;job.cohort_id=body.cohort_id;job.campus_course_id=None
     old=db.get(SaleDetails,sale.id)
     cohort=check_cohort(db,sale.course_id,body.cohort_id,old.cohort_id if old else None)
     if body.registration_fee is not None and body.registration_fee>sale.amount:raise HTTPException(422,'La matrícula no puede superar el importe total registrado')

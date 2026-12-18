@@ -23,10 +23,17 @@ class Settings(BaseSettings):
     openai_model: str = ''
     ai_daily_call_limit: int = 20
     public_crm_url: str = ''
+    campus_integration_enabled: bool = False
+    campus_api_url: str = ''
+    campus_api_key: str = ''
+    campus_source_id: str = ''
+    campus_worker_enabled: bool = True
+    campus_poll_seconds: int = 60
     demo_mode: bool = False
     @model_validator(mode='after')
     def local_demo_has_no_external_actions(self):
         if self.demo_mode:
+            self.campus_integration_enabled=False
             self.email_delivery_enabled=False
             self.ai_enabled=False
             self.automation_enabled=False

@@ -82,6 +82,17 @@ class SaleCreate(BaseModel):
     def fee_within_total(self):
         if self.details and self.details.registration_fee is not None and self.details.registration_fee>self.amount:raise ValueError('La matrícula no puede superar el importe total registrado')
         return self
+class CampusEnrollmentOut(ORM):
+    status: str
+    email: str
+    campus_course_id: int|None
+    attempts: int
+    error: str
+    campus_user_id: int|None
+    campus_enrollment_id: int|None
+    student_created: bool
+    synced_at: datetime|None
+
 class SaleOut(ORM):
     currency: str
     id: int
@@ -91,6 +102,7 @@ class SaleOut(ORM):
     payment_reference: str
     status: str
     details: SaleDetailsOut|None=None
+    campus_enrollment: CampusEnrollmentOut|None=None
 class PaymentConfirm(BaseModel): reference: RequiredTitle
 
 class CourseUpdate(BaseModel):

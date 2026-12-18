@@ -35,16 +35,24 @@ async def lifespan(app):
             except Exception:
                 logging.exception('Error en automatización CRM')
             await asyncio.sleep(max(10, settings.automation_poll_seconds))
+    async def campus_poll():
+        from .campus import run_pending
+        while True:
+            try:await asyncio.to_thread(run_pending)
+            except Exception:logging.exception('Error en el trabajador de inscripciones campus')
+            await asyncio.sleep(max(10,settings.campus_poll_seconds))
     task=asyncio.create_task(poll()) if settings.automation_enabled else None
+    campus_task=asyncio.create_task(campus_poll()) if settings.campus_integration_enabled and settings.campus_worker_enabled and not settings.demo_mode else None
     try:
         yield
     finally:
-        if task:
-            task.cancel()
-            try: await task
-            except asyncio.CancelledError: pass
+        for background_task in [task,campus_task]:
+            if background_task:
+                background_task.cancel()
+                try:await background_task
+                except asyncio.CancelledError:pass
 
-app=FastAPI(title='Academia Numen CRM API',version='8.0.0',lifespan=lifespan)
+app=FastAPI(title='Academia Numen CRM API',version='9.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings.cors_origins.split(',')],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 
 def reject_nulls(changes, nullable):
@@ -239,8 +247,14 @@ def confirm_sale(id:int,body:PaymentConfirm,db:Session=Depends(get_db),user:User
     from .sequences import stop_for_lead
     stop_for_lead(db,lead.id,'Compra confirmada',user.id)
     audit(db,lead.id,user.id,'payment_manually_confirmed',f'Venta {sale.id}')
-    db.add(Outbox(lead_id=lead.id,kind='campus_enrollment_pending',recipient=lead.email,subject='Matrícula pendiente de integración',body=f'Venta {sale.id} confirmada manualmente. Integrar Campus antes de habilitar accesos.'))
-    db.commit();db.refresh(sale);return sale
+    event=Outbox(lead_id=lead.id,kind='campus_enrollment_pending',recipient=lead.email,subject='Inscripción pendiente en campus',body=f'Venta {sale.id} confirmada manualmente. Solicitud controlada por la integración.')
+    db.add(event);db.flush()
+    from .campus import enqueue,dispatch_sale
+    enqueue(db,sale,event.id)
+    db.commit()
+    try:dispatch_sale(sale.id)
+    except Exception:logging.exception('La inscripción quedó pendiente; el pago ya fue confirmado')
+    db.expire_all();db.refresh(sale);return sale
 @app.get('/api/outbox')
 def outbox(db:Session=Depends(get_db),user:User=Depends(require('dashboard.all'))):
     return [{'id':x.id,'kind':x.kind,'recipient':x.recipient,'status':x.status,'subject':x.subject} for x in db.scalars(select(Outbox).order_by(Outbox.id.desc()).limit(100)).all()]
@@ -405,3 +419,6 @@ app.include_router(operations_router)
 
 from .v8 import router as v8_router
 app.include_router(v8_router)
+
+from .campus_routes import router as campus_router
+app.include_router(campus_router)

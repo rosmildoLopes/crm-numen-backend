@@ -101,6 +101,7 @@ class Sale(Base):
     status: Mapped[str]=mapped_column(String(30),default='pending')
     created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
 
+    campus_enrollment: Mapped['CampusEnrollmentJob']=relationship(uselist=False)
     details: Mapped['SaleDetails']=relationship(uselist=False)
     sale_currency: Mapped['SaleCurrency']=relationship(uselist=False)
     course: Mapped[Course]=relationship()
@@ -339,3 +340,29 @@ class MailLibraryTemplate(Base):
     body: Mapped[str]=mapped_column(Text)
     active: Mapped[bool]=mapped_column(Boolean,default=True)
     created_by: Mapped[int]=mapped_column(ForeignKey('users.id'))
+
+class CampusCohortLink(Base):
+    __tablename__='campus_cohort_links'
+    cohort_id: Mapped[int]=mapped_column(ForeignKey('course_cohorts.id'),primary_key=True)
+    campus_course_id: Mapped[int]=mapped_column(Integer)
+
+class CampusEnrollmentJob(Base):
+    __tablename__='campus_enrollment_jobs'
+    sale_id: Mapped[int]=mapped_column(ForeignKey('sales.id'),primary_key=True)
+    outbox_id: Mapped[int]=mapped_column(ForeignKey('outbox.id'))
+    email: Mapped[str]=mapped_column(String(255))
+    student_name: Mapped[str]=mapped_column(String(255))
+    cohort_id: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    campus_course_id: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    source_id: Mapped[str]=mapped_column(String(80),default='')
+    api_url: Mapped[str]=mapped_column(String(500),default='')
+    status: Mapped[str]=mapped_column(String(30),default='pending')
+    attempts: Mapped[int]=mapped_column(Integer,default=0)
+    error: Mapped[str]=mapped_column(String(500),default='')
+    next_attempt_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    lease_token: Mapped[str]=mapped_column(String(64),default='')
+    lease_until: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    campus_user_id: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    campus_enrollment_id: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    student_created: Mapped[bool]=mapped_column(Boolean,default=False)
+    synced_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
