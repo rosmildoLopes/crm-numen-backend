@@ -5,15 +5,15 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from .database import get_db
-from .models import User
+from .models import User, UserSessionVersion
 from .config import settings
 
 hasher=PasswordHash.recommended()
 bearer=HTTPBearer()
 def hash_password(s): return hasher.hash(s)
 def verify_password(s,h): return hasher.verify(s,h)
-def token_for(user):
-    return jwt.encode({'sub':str(user.id),'exp':datetime.now(timezone.utc)+timedelta(minutes=settings.jwt_expire_minutes)},settings.jwt_secret,algorithm='HS256')
+def token_for(user,version=0):
+    return jwt.encode({'sub':str(user.id),'ver':version,'exp':datetime.now(timezone.utc)+timedelta(minutes=settings.jwt_expire_minutes)},settings.jwt_secret,algorithm='HS256')
 def current_user(auth:HTTPAuthorizationCredentials=Depends(bearer),db:Session=Depends(get_db)):
     try:
         payload=jwt.decode(auth.credentials,settings.jwt_secret,algorithms=['HS256'])
@@ -21,6 +21,8 @@ def current_user(auth:HTTPAuthorizationCredentials=Depends(bearer),db:Session=De
     except (jwt.PyJWTError,ValueError,KeyError): raise HTTPException(401,'Token inválido')
     user=db.get(User,uid)
     if not user or not user.active: raise HTTPException(401,'Usuario inactivo o inexistente')
+    revision=db.get(UserSessionVersion,uid)
+    if payload.get('ver',0)!=(revision.version if revision else 0):raise HTTPException(401,'Sesión vencida; ingresá nuevamente')
     return user
 
 ROLE_PERMISSIONS={

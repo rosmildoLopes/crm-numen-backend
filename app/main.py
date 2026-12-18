@@ -7,11 +7,12 @@ from fastapi.responses import StreamingResponse
 from datetime import datetime,timezone,timedelta
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from .config import settings
 from .database import Base,engine,get_db,SessionLocal
-from .models import User,Course,Lead,LeadNote,Activity,Sale,Outbox
+from .models import User,Course,Lead,LeadNote,Activity,Sale,Outbox,SaleCurrency,UserSessionVersion
 from .schemas import *
 from .security import *
 
@@ -43,7 +44,7 @@ async def lifespan(app):
             try: await task
             except asyncio.CancelledError: pass
 
-app=FastAPI(title='Academia Numen CRM API',version='6.0.0',lifespan=lifespan)
+app=FastAPI(title='Academia Numen CRM API',version='8.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings.cors_origins.split(',')],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 
 def reject_nulls(changes, nullable):
@@ -69,7 +70,8 @@ def health(): return {'status':'ok','demo_mode':settings.demo_mode}
 def login(body:Login,db:Session=Depends(get_db)):
     user=db.scalar(select(User).where(User.email==body.email))
     if not user or not user.active or not verify_password(body.password,user.password_hash): raise HTTPException(401,'Credenciales inválidas')
-    return Token(access_token=token_for(user))
+    revision=db.get(UserSessionVersion,user.id)
+    return Token(access_token=token_for(user,revision.version if revision else 0))
 @app.get('/api/auth/me',response_model=UserOut)
 def me(user:User=Depends(current_user)): return user
 
@@ -92,6 +94,20 @@ def update_user(id:int,body:UserUpdate,db:Session=Depends(get_db),user:User=Depe
     if 'role' in changes and changes['role'] not in ROLES: raise HTTPException(400,'Rol inválido')
     if changes.get('role')=='super_admin' and user.role!='super_admin': raise HTTPException(403,'Rol reservado')
     if obj.id==user.id and changes.get('active') is False: raise HTTPException(400,'No podés desactivar tu usuario')
+    if obj.role=='vendedor' and (changes.get('role',obj.role)!='vendedor' or changes.get('active') is False):
+        from .models import CommercialTask
+        leads_pending=db.scalar(select(func.count()).select_from(Lead).where(Lead.assigned_to_id==obj.id,Lead.status.notin_(['compro','no_compro'])))
+        tasks_pending=db.scalar(select(func.count()).select_from(CommercialTask).where(CommercialTask.owner_id==obj.id,CommercialTask.status=='pending'))
+        if leads_pending or tasks_pending:raise HTTPException(409,'Reasigná los leads abiertos y las tareas pendientes antes de quitar acceso al vendedor')
+    if obj.role=='super_admin' and (changes.get('role',obj.role)!='super_admin' or changes.get('active') is False):
+        from .v6 import acquire,release
+        acquire(db)
+        others=db.scalar(select(func.count()).select_from(User).where(User.role=='super_admin',User.active.is_(True),User.id!=obj.id))
+        if not others:raise HTTPException(409,'Debe quedar al menos un administrador general activo')
+        release(db)
+    if changes.get('role',obj.role)!=obj.role or changes.get('active',obj.active)!=obj.active:
+        from .operations import revoke_sessions
+        revoke_sessions(db,obj.id,user.id,'access_changed')
     for k,v in changes.items():setattr(obj,k,v)
     db.commit();db.refresh(obj);return obj
 
@@ -115,7 +131,9 @@ def leads(status:str|None=None,q:str|None=None,db:Session=Depends(get_db),user:U
     return db.scalars(stmt.limit(500)).all()
 @app.post('/api/leads',response_model=LeadOut,status_code=201)
 def create_lead(body:LeadCreate,db:Session=Depends(get_db),user:User=Depends(require('leads.manage'))):
-    if body.course_id and not db.get(Course,body.course_id):raise HTTPException(400,'Curso inválido')
+    if body.course_id is not None:
+        course=db.get(Course,body.course_id)
+        if not course or not course.active:raise HTTPException(400,'Curso inexistente o inactivo')
     obj=Lead(**body.model_dump());db.add(obj);db.flush()
     audit(db,obj.id,user.id,'created','Lead creado manualmente')
     automation.enqueue(db,'welcome_lead',obj)
@@ -131,7 +149,11 @@ def update_lead(id:int,body:LeadUpdate,db:Session=Depends(get_db),user:User=Depe
     if 'assigned_to_id' in changes and not can(user,'leads.assign'):raise HTTPException(403,'No puede asignar')
     if 'status' in changes and changes['status'] not in STATUSES:raise HTTPException(400,'Estado inválido')
     if 'status' in changes and changes['status']=='compro':raise HTTPException(400,'La compra se confirma desde pagos')
-    if changes.get('course_id') and not db.get(Course,changes['course_id']):raise HTTPException(400,'Curso inválido')
+    if changes.get('course_id') is not None:
+        course=db.get(Course,changes['course_id'])
+        if not course or not course.active:raise HTTPException(400,'Curso inexistente o inactivo')
+    if 'status' in changes and changes['status']!=obj.status and db.scalar(select(Sale.id).where(Sale.lead_id==id,Sale.status=='confirmed')):
+        raise HTTPException(409,'El lead tiene compras confirmadas; no se puede cambiar su estado comercial')
     if changes.get('assigned_to_id'):
         target=db.get(User,changes['assigned_to_id'])
         if not target or not target.active or target.role!='vendedor':raise HTTPException(400,'Vendedor inválido')
@@ -179,9 +201,20 @@ def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):
 def create_sale(body:SaleCreate,db:Session=Depends(get_db),user:User=Depends(current_user)):
     lead=get_lead(db,body.lead_id,user)
     if not (can(user,'sales.manage') or (can(user,'sales.own') and lead.assigned_to_id==user.id)):raise HTTPException(403,'Sin permiso')
-    if not db.get(Course,body.course_id):raise HTTPException(400,'Curso inválido')
+    course=db.get(Course,body.course_id)
+    if not course or not course.active:raise HTTPException(400,'Curso inexistente o inactivo')
     if db.scalar(select(Sale).where(Sale.payment_reference==body.payment_reference)):raise HTTPException(409,'Referencia duplicada')
-    obj=Sale(**body.model_dump(),status='pending');db.add(obj);db.commit();db.refresh(obj);return obj
+    from .v8 import check_cohort,store_sale_details
+    if body.details:check_cohort(db,body.course_id,body.details.cohort_id)
+    obj=Sale(**body.model_dump(exclude={'details'}),status='pending');db.add(obj)
+    try:
+        db.flush();db.add(SaleCurrency(sale_id=obj.id,currency=course.currency))
+        if body.details:store_sale_details(db,obj,body.details)
+        audit(db,lead.id,user.id,'sale_created',f'Venta {obj.id}; {body.amount} {course.currency}')
+        db.commit()
+    except IntegrityError:
+        db.rollback();raise HTTPException(409,'Referencia duplicada')
+    db.refresh(obj);return obj
 @app.get('/api/sales',response_model=list[SaleOut])
 def sales(db:Session=Depends(get_db),user:User=Depends(current_user)):
     if not (can(user,'sales.manage') or can(user,'sales.read') or can(user,'sales.own')):raise HTTPException(403,'Sin permiso')
@@ -195,7 +228,12 @@ def confirm_sale(id:int,body:PaymentConfirm,db:Session=Depends(get_db),user:User
     if sale.payment_reference!=body.reference:raise HTTPException(400,'Referencia no coincide')
     if sale.status=='confirmed':return sale
     # MVP: confirmación MANUAL; no representa verificación contra proveedor de pagos.
-    sale.status='confirmed';lead=db.get(Lead,sale.lead_id);lead.status='compro'
+    changed=db.execute(update(Sale).where(Sale.id==id,Sale.status=='pending').values(status='confirmed')).rowcount
+    if not changed:
+        db.rollback();db.refresh(sale)
+        if sale.status=='confirmed':return sale
+        raise HTTPException(409,'La venta no está pendiente')
+    lead=db.get(Lead,sale.lead_id);lead.status='compro'
     from .commercial import cancel_followups
     cancel_followups(db,lead.id)
     from .sequences import stop_for_lead
@@ -248,6 +286,9 @@ def update_course(id:int,body:CourseUpdate,db:Session=Depends(get_db),user:User=
     reject_nulls(changes, {'course_id','assigned_to_id','campus_course_id'})
     if 'name' in changes and db.scalar(select(Course).where(Course.name==changes['name'],Course.id!=id)):
         raise HTTPException(409,'Nombre de curso duplicado')
+    if 'currency' in changes and changes['currency']!=obj.currency:
+        for sale in db.scalars(select(Sale).where(Sale.course_id==id)).all():
+            if not db.get(SaleCurrency,sale.id):db.add(SaleCurrency(sale_id=sale.id,currency=obj.currency))
     from .models import CourseCatalog
     on_request=changes.pop('price_on_request',None)
     if 'price' in changes and on_request is None:on_request=False
@@ -267,9 +308,10 @@ def sales_summary(db:Session=Depends(get_db),user:User=Depends(current_user)):
     totals={}
     for x in items:
         course=db.get(Course,x.course_id)
-        currency=course.currency if course else 'ARS'
-        if currency not in totals:totals[currency]={'confirmed':0.0,'pending':0.0}
-        totals[currency]['confirmed' if x.status=='confirmed' else 'pending']+=float(x.amount)
+        snapshot=db.get(SaleCurrency,x.id)
+        currency=snapshot.currency if snapshot else course.currency if course else 'ARS'
+        if currency not in totals:totals[currency]={'confirmed':Decimal('0'),'pending':Decimal('0')}
+        totals[currency]['confirmed' if x.status=='confirmed' else 'pending']+=x.amount
     return {'total':len(items),'confirmed':sum(x.status=='confirmed' for x in items),'pending':sum(x.status=='pending' for x in items),'totals_by_currency':totals}
 
 @app.get('/api/sales/{id}',response_model=SaleOut)
@@ -357,3 +399,9 @@ app.include_router(v5_router)
 
 from .v6 import router as v6_router
 app.include_router(v6_router)
+
+from .operations import router as operations_router
+app.include_router(operations_router)
+
+from .v8 import router as v8_router
+app.include_router(v8_router)

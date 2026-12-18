@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
-from sqlalchemy import String, Integer, ForeignKey, DateTime, Text, Boolean, Numeric, UniqueConstraint
+from datetime import datetime, timezone, date
+from decimal import Decimal
+from sqlalchemy import String, Integer, ForeignKey, Date, DateTime, Text, Boolean, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -24,6 +25,9 @@ class Course(Base):
     currency: Mapped[str]=mapped_column(String(3),default='ARS')
     active: Mapped[bool]=mapped_column(Boolean,default=True)
     campus_course_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
+    presentation: Mapped['CoursePresentation']=relationship(uselist=False)
+    @property
+    def school_short_name(self):return self.presentation.school_short_name if self.presentation else ''
     catalog_metadata: Mapped["CourseCatalog"]=relationship(uselist=False)
     @property
     def price_on_request(self):return bool(self.catalog_metadata and self.catalog_metadata.price_on_request)
@@ -96,6 +100,12 @@ class Sale(Base):
     payment_reference: Mapped[str]=mapped_column(String(255),unique=True)
     status: Mapped[str]=mapped_column(String(30),default='pending')
     created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
+    details: Mapped['SaleDetails']=relationship(uselist=False)
+    sale_currency: Mapped['SaleCurrency']=relationship(uselist=False)
+    course: Mapped[Course]=relationship()
+    @property
+    def currency(self):return self.sale_currency.currency if self.sale_currency else self.course.currency
 
 class Outbox(Base):
     __tablename__='outbox'
@@ -264,3 +274,68 @@ class TaskReminderVersion(Base):
     __tablename__='task_reminder_versions'
     task_id: Mapped[int]=mapped_column(ForeignKey('commercial_tasks.id'),primary_key=True)
     revision: Mapped[int]=mapped_column(default=0)
+
+
+# Additive operational tables: existing user and sale rows stay unchanged.
+class UserSessionVersion(Base):
+    __tablename__='user_session_versions'
+    user_id: Mapped[int]=mapped_column(ForeignKey('users.id'),primary_key=True)
+    version: Mapped[int]=mapped_column(default=0)
+
+class SecurityAudit(Base):
+    __tablename__='security_audit'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    actor_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    target_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    action: Mapped[str]=mapped_column(String(80))
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
+class SaleCurrency(Base):
+    __tablename__='sale_currencies'
+    sale_id: Mapped[int]=mapped_column(ForeignKey('sales.id'),primary_key=True)
+    currency: Mapped[str]=mapped_column(String(3))
+
+# V8 adds sidecar tables so existing installations keep all original columns.
+class CoursePresentation(Base):
+    __tablename__='course_presentations'
+    course_id: Mapped[int]=mapped_column(ForeignKey('courses.id'),primary_key=True)
+    school_short_name: Mapped[str]=mapped_column(String(80),default='')
+
+class CourseCohort(Base):
+    __tablename__='course_cohorts'
+    __table_args__=(UniqueConstraint('course_id','name'),)
+    id: Mapped[int]=mapped_column(primary_key=True)
+    course_id: Mapped[int]=mapped_column(ForeignKey('courses.id'),index=True)
+    name: Mapped[str]=mapped_column(String(120))
+    schedule: Mapped[str]=mapped_column(String(255),default='')
+    starts_on: Mapped[date|None]=mapped_column(Date,nullable=True)
+    active: Mapped[bool]=mapped_column(Boolean,default=True)
+
+class SaleDetails(Base):
+    __tablename__='sale_details'
+    sale_id: Mapped[int]=mapped_column(ForeignKey('sales.id'),primary_key=True)
+    document_number: Mapped[str|None]=mapped_column(String(30),nullable=True)
+    enrollment_email: Mapped[str|None]=mapped_column(String(255),nullable=True)
+    has_registration_fee: Mapped[bool|None]=mapped_column(Boolean,nullable=True)
+    registration_fee: Mapped[Decimal|None]=mapped_column(Numeric(12,2),nullable=True)
+    payment_method: Mapped[str|None]=mapped_column(String(30),nullable=True)
+    installments: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    cohort_id: Mapped[int|None]=mapped_column(ForeignKey('course_cohorts.id'),nullable=True)
+    cohort_name: Mapped[str]=mapped_column(String(120),default='')
+    enrolled_on: Mapped[date|None]=mapped_column(Date,nullable=True)
+
+class MailFolder(Base):
+    __tablename__='mail_folders'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    name: Mapped[str]=mapped_column(String(120),unique=True)
+
+class MailLibraryTemplate(Base):
+    __tablename__='mail_library_templates'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    name: Mapped[str]=mapped_column(String(160))
+    folder_id: Mapped[int|None]=mapped_column(ForeignKey('mail_folders.id'),nullable=True)
+    course_id: Mapped[int|None]=mapped_column(ForeignKey('courses.id'),nullable=True)
+    subject: Mapped[str]=mapped_column(String(255))
+    body: Mapped[str]=mapped_column(Text)
+    active: Mapped[bool]=mapped_column(Boolean,default=True)
+    created_by: Mapped[int]=mapped_column(ForeignKey('users.id'))

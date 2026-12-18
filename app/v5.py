@@ -85,6 +85,11 @@ class ContactCreate(BaseModel):
     channel:Literal['phone','email','whatsapp','meeting','other']
     outcome:Literal['no_answer','replied','interested','not_interested']
     detail:str=Field(min_length=1,max_length=10000)
+    @field_validator('detail')
+    @classmethod
+    def nonblank_detail(cls,value):
+        if not value.strip():raise ValueError('Registrar el detalle del contacto')
+        return value.strip()
 
 @router.get('/leads/{id}/contacts')
 def contacts(id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -142,7 +147,9 @@ def import_leads(body:ImportBody,db:Session=Depends(get_db),user:User=Depends(re
                 if len(data['first_name'])>120 or len(data['phone'])>50 or len(data['source'])>80:raise ValueError('Campo demasiado largo')
                 data['course_id']=int(row['course_id']) if row.get('course_id') else None
                 valid=LeadCreate.model_validate(data)
-                if valid.course_id and not db.get(Course,valid.course_id):raise ValueError('Curso inexistente')
+                if valid.course_id is not None:
+                    course=db.get(Course,valid.course_id)
+                    if not course or not course.active:raise ValueError('Curso inexistente o inactivo')
             except (ValueError,ValidationError):
                 results.append({'row':index,'status':'invalid','message':'Revisar nombre, email, curso y longitudes'});continue
             key=str(valid.email).strip().casefold()
@@ -213,7 +220,7 @@ def metrics(dimension:Literal['vendor','course','source']='vendor',db:Session=De
     for sale in sales:
         if sale.lead_id not in ids:continue
         g=groups[key(by_id[sale.lead_id])];g['confirmed_sales']+=1
-        c=db.get(Course,sale.course_id);currency=c.currency if c else 'ARS'
+        currency=sale.currency
         g['revenue'][currency]=g['revenue'].get(currency,Decimal('0'))+sale.amount
     for g in groups.values():g['conversion']=round(g['purchased']/g['leads']*100,1)
     return {'dimension':dimension,'money_visible':show_money,'items':sorted(groups.values(),key=lambda x:(-x['leads'],x['label']))}

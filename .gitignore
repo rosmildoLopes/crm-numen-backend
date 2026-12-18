@@ -24,3 +24,9 @@ __pycache__/
 
 # Logs
 *.log
+
+# Private maintenance backups and receipts
+backups/
+*.db.json
+*.sqlite.json
+*.sqlite3.json
