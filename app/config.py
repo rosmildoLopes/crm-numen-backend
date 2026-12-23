@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     automation_poll_seconds: int = 60
     email_delivery_enabled: bool = False
     email_max_attempts: int = 3
+    workflow_n8n_enabled: bool = False
+    workflow_n8n_key: str = ''
+    workflow_n8n_owner_id: int = 0
     ai_enabled: bool = False
     openai_api_key: str = ''
     openai_model: str = ''
@@ -36,6 +39,7 @@ class Settings(BaseSettings):
             self.campus_integration_enabled=False
             self.email_delivery_enabled=False
             self.ai_enabled=False
+            self.workflow_n8n_enabled=False
             self.automation_enabled=False
         return self
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')

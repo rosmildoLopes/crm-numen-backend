@@ -22,3 +22,7 @@ os.environ['CAMPUS_WORKER_ENABLED']='false'
 os.environ['CAMPUS_API_URL']=''
 os.environ['CAMPUS_API_KEY']=''
 os.environ['CAMPUS_SOURCE_ID']=''
+
+os.environ['WORKFLOW_N8N_ENABLED']='false'
+os.environ['WORKFLOW_N8N_KEY']=''
+os.environ['WORKFLOW_N8N_OWNER_ID']='0'
