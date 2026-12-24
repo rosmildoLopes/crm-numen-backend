@@ -11,7 +11,7 @@ from sqlalchemy import ForeignKey, String, Text, DateTime, UniqueConstraint, sel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from .database import Base, get_db
-from .models import Lead, User, Course, Sale, LeadNote, CommercialTask, Activity
+from .models import Lead, User, Course, Sale, LeadNote, CommercialTask, Activity, ContactLog
 from .security import require, can
 from .automation import notify
 from .config import settings
@@ -201,6 +201,8 @@ def apply_plan(id: int, db: Session = Depends(get_db), user: User = Depends(requ
     eligible(db, lead)
     if plan.snapshot != snapshot(db, lead):
         raise HTTPException(409, 'El lead o su curso cambió. Prepará un plan actualizado')
+    if db.scalar(select(ContactLog.id).where(ContactLog.lead_id == lead.id, ContactLog.created_at > plan.created_at)):
+        raise HTTPException(409, 'Se registró un contacto después de preparar el plan. Prepará uno actualizado')
     owner = db.get(User, lead.assigned_to_id or user.id)
     if not owner or not owner.active or not (can(owner, 'leads.manage') or can(owner, 'leads.own')):
         raise HTTPException(409, 'Revisá el responsable del lead antes de crear la tarea')
@@ -212,7 +214,7 @@ def apply_plan(id: int, db: Session = Depends(get_db), user: User = Depends(requ
     result = json.loads(plan.result)
     # All internal effects commit together. No emails or campus writes here.
     task = db.scalar(select(CommercialTask).where(CommercialTask.lead_id == lead.id,
-                     CommercialTask.status == 'pending', CommercialTask.title == 'Revisar consulta y contactar al interesado',
+                     CommercialTask.status == 'pending', CommercialTask.title.in_(['Revisar consulta y contactar al interesado', 'Seguimiento comercial del contacto']),
                      CommercialTask.owner_id == owner.id))
     if not task:
         task = CommercialTask(lead_id=lead.id, owner_id=owner.id, title='Revisar consulta y contactar al interesado',
@@ -255,6 +257,17 @@ def n8n_intake(x_workflow_key: str = Header(default=''), db: Session = Depends(g
     owner = db.get(User, settings.workflow_n8n_owner_id)
     if not owner or not owner.active or not can(owner, 'ai.use') or not can(owner, 'leads.manage'):
         raise HTTPException(503, 'Revisá el usuario responsable de las automatizaciones')
+    from .free_automation import configuration, run_cycle
+    enabled = configuration(db).enabled
+    db.commit()
+    operations = None
+    if enabled:
+        if not can(owner, 'leads.assign'):
+            raise HTTPException(503, 'El responsable necesita permiso para asignar leads')
+        operations = run_cycle('n8n', owner.id)
     result = intake_batch(db, owner)
-    # n8n only needs counters. Keep commercial text and lead data in the CRM.
-    return {'prepared': len(result['items']), 'limit': result['limit'], 'mode': 'rules', 'requires_review': True}
+    # Keep the V10 contract for existing workflows. No credentials/lead data leave.
+    response = {'prepared': len(result['items']), 'limit': result['limit'], 'mode': 'rules', 'requires_review': True}
+    if operations is not None:
+        response['operations'] = operations
+    return response

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
-from sqlalchemy import select,func,update
-from .models import (Lead,User,CommercialTask,CommercialRules,ContactLog,Activity,Outbox,TaskReminderVersion)
+from sqlalchemy import select,func,update,exists,or_
+from .models import (Lead,User,CommercialTask,CommercialRules,ContactLog,Activity,Outbox,TaskReminderVersion,Sale,EmailPreference)
 from .automation import notify
 
 def rules(db):
@@ -18,13 +18,18 @@ def assign_waiting(db,actor_id=None):
     vendors=db.scalars(select(User).where(User.role=='vendedor',User.active.is_(True)).order_by(User.id)).all()
     if not vendors:return 0
     loads={v.id:db.scalar(select(func.count()).select_from(Lead).where(Lead.assigned_to_id==v.id,Lead.status.notin_(['compro','no_compro']))) for v in vendors}
-    waiting=db.scalars(select(Lead).where(Lead.assigned_to_id.is_(None),Lead.status.notin_(['compro','no_compro'])).order_by(Lead.created_at,Lead.id)).all()
+    eligible=(Lead.status.notin_(['compro','no_compro']),
+        ~exists(select(Sale.id).where(Sale.lead_id==Lead.id,Sale.status=='confirmed')),
+        ~exists(select(EmailPreference.email).where(EmailPreference.email==func.lower(func.trim(Lead.email)),
+            or_(EmailPreference.blocked.is_(True),EmailPreference.consent=='withdrawn'))))
+    waiting=db.scalars(select(Lead).where(Lead.assigned_to_id.is_(None),*eligible).order_by(Lead.created_at,Lead.id)).all()
     count=0
     for lead in waiting:
         target=min(loads,key=lambda id:(loads[id],id))
         # Conditional write also protects against a concurrent manual assignment.
-        changed=db.execute(update(Lead).where(Lead.id==lead.id,Lead.assigned_to_id.is_(None)).values(assigned_to_id=target)).rowcount
+        changed=db.execute(update(Lead).where(Lead.id==lead.id,Lead.assigned_to_id.is_(None),*eligible,exists(select(User.id).where(User.id==target,User.active.is_(True),User.role=='vendedor'))).values(assigned_to_id=target)).rowcount
         if not changed:continue
+        db.execute(update(CommercialTask).where(CommercialTask.lead_id==lead.id,CommercialTask.status=='pending').values(owner_id=target))
         loads[target]+=1;count+=1
         db.add(Activity(lead_id=lead.id,actor_id=actor_id,action='auto_assigned',detail=f'Vendedor {target}; menor carga activa'))
         notify(db,target,f'auto_assigned:{lead.id}:{datetime.now(timezone.utc).timestamp()}',

@@ -182,6 +182,10 @@ def get_rules(db:Session=Depends(get_db),user:User=Depends(require('leads.assign
 def set_rules(body:RulesUpdate,db:Session=Depends(get_db),user:User=Depends(require('leads.assign'))):
     r=rules(db)
     for k,v in body.model_dump().items():setattr(r,k,v)
+    from .free_automation import configuration
+    cfg=configuration(db)
+    cfg.auto_assign=body.auto_assign
+    # This legacy rule still works on its own; V11 master switch controls its own cycle.
     db.commit();return {'ok':True}
 
 @router.post('/leads-auto-assign')

@@ -52,7 +52,7 @@ async def lifespan(app):
                 try:await background_task
                 except asyncio.CancelledError:pass
 
-app=FastAPI(title='Academia Numen CRM API',version='10.0.0',lifespan=lifespan)
+app=FastAPI(title='Academia Numen CRM API',version='11.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings.cors_origins.split(',')],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 
 def reject_nulls(changes, nullable):
@@ -425,3 +425,6 @@ app.include_router(campus_router)
 
 from .workflows import router as workflows_router
 app.include_router(workflows_router)
+
+from .free_automation import router as free_automation_router
+app.include_router(free_automation_router)

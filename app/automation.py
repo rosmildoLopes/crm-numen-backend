@@ -70,9 +70,10 @@ def smtp_send(item):
 def run_once(now=None):
     now=now or datetime.now(timezone.utc)
     # Lease > maximum bounded SMTP batch duration (5 * 15 seconds plus TLS).
+    lease_until=now+timedelta(minutes=10)
     with SessionLocal() as db:
         acquired=db.execute(update(WorkerLock).where(WorkerLock.key=='automation',WorkerLock.expires_at<=now)
-            .values(expires_at=now+timedelta(minutes=10))).rowcount
+            .values(expires_at=lease_until)).rowcount
         db.commit()
         if not acquired: return {'locked':True,'escalated':0,'sent':0}
     result={'locked':False,'escalated':0,'sent':0,'assigned':0,'sequence_queued':0}
@@ -83,8 +84,15 @@ def run_once(now=None):
                 item.status='review'
             from .commercial import rules, assign_waiting, notify_due_tasks
             rule=rules(db)
-            notify_due_tasks(db,now)
-            if rule.auto_assign:result['assigned']=assign_waiting(db)
+            from .free_automation import configuration,process
+            internal_rules=configuration(db)
+            if internal_rules.enabled and not settings.demo_mode:
+                # Same transaction and lease; never call email/campus from process().
+                result['commercial']=process(db,now,source='worker')
+                result['assigned']=result['commercial']['assigned']
+            else:
+                notify_due_tasks(db,now)
+                if rule.auto_assign:result['assigned']=assign_waiting(db)
             db.flush()
             from . import sequences
             result['sequence_queued']=sequences.process(db,now)
@@ -92,7 +100,7 @@ def run_once(now=None):
             supervisors=[u for u in db.scalars(select(User).where(User.active.is_(True))).all() if can(u,'leads.assign')]
             leads=db.scalars(select(Lead).where(Lead.assigned_to_id.is_(None),
                 Lead.created_at<=now-timedelta(hours=rule.followup_hours),Lead.status.in_(['recibido','pendiente_contacto']))).all()
-            for lead in leads:
+            for lead in ([] if internal_rules.enabled else leads):
                 key=f'followup_12h:{lead.id}'
                 if db.get(AutomationEvent,key): continue
                 db.add(AutomationEvent(key=key))
@@ -140,5 +148,5 @@ def run_once(now=None):
             return result
     finally:
         with SessionLocal() as db:
-            db.execute(update(WorkerLock).where(WorkerLock.key=='automation').values(expires_at=datetime(2000,1,1,tzinfo=timezone.utc)))
+            db.execute(update(WorkerLock).where(WorkerLock.key=='automation',WorkerLock.expires_at==lease_until).values(expires_at=datetime(2000,1,1,tzinfo=timezone.utc)))
             db.commit()

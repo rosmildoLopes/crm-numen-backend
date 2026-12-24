@@ -87,4 +87,4 @@ def operations_status(db:Session=Depends(get_db),user:User=Depends(require('user
     check('payments','Pagos','pending','Confirmación manual disponible. No hay verificación bancaria automática.')
     unassigned=db.scalar(select(func.count()).select_from(Lead).where(Lead.assigned_to_id.is_(None),Lead.status.notin_(['compro','no_compro'])))
     overdue=db.scalar(select(func.count()).select_from(CommercialTask).where(CommercialTask.status=='pending',CommercialTask.due_at<=datetime.now(timezone.utc)))
-    return {'version':'10.0.0','demo_mode':settings.demo_mode,'checks':checks,'counts':counts,'unassigned_leads':unassigned,'overdue_tasks':overdue}
+    return {'version':'11.0.0','demo_mode':settings.demo_mode,'checks':checks,'counts':counts,'unassigned_leads':unassigned,'overdue_tasks':overdue}
