@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     campus_source_id: str = ''
     campus_worker_enabled: bool = True
     campus_poll_seconds: int = 60
+    campus_catalog_seconds: int = 600
     demo_mode: bool = False
     @model_validator(mode='after')
     def local_demo_has_no_external_actions(self):

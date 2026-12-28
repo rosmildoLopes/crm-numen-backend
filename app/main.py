@@ -36,9 +36,9 @@ async def lifespan(app):
                 logging.exception('Error en automatización CRM')
             await asyncio.sleep(max(10, settings.automation_poll_seconds))
     async def campus_poll():
-        from .campus import run_pending
+        from .campus import run_cycle
         while True:
-            try:await asyncio.to_thread(run_pending)
+            try:await asyncio.to_thread(run_cycle)
             except Exception:logging.exception('Error en el trabajador de inscripciones campus')
             await asyncio.sleep(max(10,settings.campus_poll_seconds))
     task=asyncio.create_task(poll()) if settings.automation_enabled else None
@@ -52,7 +52,7 @@ async def lifespan(app):
                 try:await background_task
                 except asyncio.CancelledError:pass
 
-app=FastAPI(title='Academia Numen CRM API',version='11.0.0',lifespan=lifespan)
+app=FastAPI(title='Academia Numen CRM API',version='12.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings.cors_origins.split(',')],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 
 def reject_nulls(changes, nullable):

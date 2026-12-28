@@ -270,4 +270,8 @@ def n8n_intake(x_workflow_key: str = Header(default=''), db: Session = Depends(g
     response = {'prepared': len(result['items']), 'limit': result['limit'], 'mode': 'rules', 'requires_review': True}
     if operations is not None:
         response['operations'] = operations
+    # Reuse the existing n8n workflow; per-sale leases coordinate it with the worker.
+    if settings.campus_integration_enabled and settings.campus_worker_enabled:
+        from .campus import run_cycle as campus_cycle
+        response['campus'] = campus_cycle()
     return response
